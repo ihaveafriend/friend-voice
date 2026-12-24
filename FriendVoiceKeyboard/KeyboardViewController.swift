@@ -21,7 +21,7 @@ private final class Panel: ObservableObject {
     @Published var phase = Phase.loading
     @Published var status = "正在准备"
     @Published var seconds = 0
-    @Published var levels = Array(repeating: 0.0, count: 19)
+    @Published var levels = Array(repeating: 0.0, count: 80)
     @Published var undo: DictationRecord?
     @Published var visible = false
     @Published var globe = false
@@ -47,10 +47,10 @@ final class KeyboardViewController: UIInputViewController, WKUIDelegate, WKScrip
         let host = UIHostingController(rootView: KeyboardPanel(model: panel))
         addChild(host)
         host.view.backgroundColor = .clear
-        view.backgroundColor = .systemBackground
+        view.backgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0x14/255, alpha: 1) : UIColor(red: 0xD1/255, green: 0xD4/255, blue: 0xDB/255, alpha: 1) }
         host.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(host.view)
-        let height = view.heightAnchor.constraint(equalToConstant: 260)
+        let height = view.heightAnchor.constraint(equalToConstant: 230)
         height.priority = .defaultHigh
         NSLayoutConstraint.activate([height, host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -266,13 +266,25 @@ final class KeyboardViewController: UIInputViewController, WKUIDelegate, WKScrip
 }
 
 private extension Color {
-    /// Dark: pure black. Light: pure white.
-    static func fvBackground(_ dark: Bool) -> Color { dark ? .black : .white }
-    /// Dark: #1C1C1E. Light: #F2F2F7.
-    static func fvKey(_ dark: Bool) -> Color {
-        dark ? Color(red: 0x1C / 255, green: 0x1C / 255, blue: 0x1E / 255)
-             : Color(red: 0xF2 / 255, green: 0xF2 / 255, blue: 0xF7 / 255)
+    static func fvHex(_ v: UInt32) -> Color {
+        Color(red: Double((v >> 16) & 0xFF) / 255, green: Double((v >> 8) & 0xFF) / 255, blue: Double(v & 0xFF) / 255)
     }
+}
+
+private enum FVStyle {
+    /// Keyboard backdrop: near-black in dark mode, native keyboard gray in light mode.
+    static func backdrop(_ dark: Bool) -> Color { dark ? .fvHex(0x141414) : .fvHex(0xD1D4DB) }
+    /// The wide voice capsule (screenshot: #323232).
+    static func capsule(_ dark: Bool) -> Color { dark ? .fvHex(0x323232) : .fvHex(0xF7F7FA) }
+    /// Round stop/cancel button inside the capsule (screenshot: #434344).
+    static func stopCircle(_ dark: Bool) -> Color { dark ? .fvHex(0x434344) : .fvHex(0xE5E5EA) }
+    static func stopSquare(_ dark: Bool) -> Color { dark ? .white : .fvHex(0x1C1C1E) }
+    /// Vertical waveform bars (screenshot: #A1A1A7).
+    static func bars(_ dark: Bool) -> Color { dark ? .fvHex(0xA1A1A7) : .fvHex(0x6C6C70) }
+    /// Confirm / send-up arrow button (screenshot purple #6846BA).
+    static let confirm = Color.fvHex(0x6846BA)
+    /// Bottom row keys.
+    static func key(_ dark: Bool) -> Color { dark ? .fvHex(0x2C2C2E) : .fvHex(0xF7F7FA) }
 }
 
 private struct KeyboardPanel: View {
@@ -280,108 +292,160 @@ private struct KeyboardPanel: View {
     @Environment(\.colorScheme) private var scheme
     private var live: Bool { model.phase == .live }
     private var dark: Bool { scheme == .dark }
-    /// Main round button: white in dark mode, black in light mode.
-    private var ink: Color { dark ? .white : .black }
-    private var onInk: Color { dark ? .black : .white }
 
-    private var hint: String {
+    private var idleHint: String {
         switch model.phase {
         case .loading: return "正在准备…"
-        case .idle: return model.status == "就绪" || model.status == "正在准备" ? "点击说话" : model.status
         case .starting: return "正在开启麦克风…"
-        case .live: return "正在听，点击结束"
         case .busy: return "转写中…"
-        case .fallback: return model.status
+        case .idle: return model.status == "就绪" || model.status == "正在准备" ? "点一下说话" : model.status
+        default: return "点一下说话"
         }
     }
 
     var body: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 0)
-
-            // Minimal timer while listening (e.g. 0:04); keeps layout stable otherwise.
-            Text(live ? String(format: "%d:%02d", model.seconds / 60, model.seconds % 60) : " ")
-                .font(.system(size: 15, weight: .regular)).monospacedDigit()
-                .foregroundStyle(Color(uiColor: .secondaryLabel))
-                .frame(height: 20)
-
             if model.phase == .fallback {
-                Button { model.action("open") } label: {
-                    Text("去 Friend Voice 开启麦克风")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(onInk)
-                        .padding(.horizontal, 24)
-                        .frame(height: 52)
-                        .background(ink, in: Capsule())
-                }
-                .padding(.top, 14)
+                fallbackCapsule
             } else {
-                mainButton.padding(.top, 14)
+                voiceCapsule
             }
-
-            Text(model.phase == .fallback ? " " : hint)
-                .font(.system(size: 14))
-                .foregroundStyle(Color(uiColor: .secondaryLabel))
-                .lineLimit(1).minimumScaleFactor(0.8)
-                .padding(.top, 14)
-                .allowsHitTesting(false)
-
             Spacer(minLength: 0)
-
-            HStack(spacing: 10) {
-                if model.globe {
-                    bottomKey("globe", "globe", "切换键盘")
-                }
-                Spacer(minLength: 0)
-                bottomKey("delete", "delete.left", "删除").buttonRepeatBehavior(.enabled)
-                Button { model.action("return") } label: {
-                    Text(model.returnLabel)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(Color.primary)
-                        .padding(.horizontal, 20)
-                        .frame(minWidth: 76, minHeight: 40)
-                        .background(Color.fvKey(dark), in: Capsule())
-                        .contentShape(Capsule())
-                }
-                .accessibilityLabel(Text("发送或换行"))
-            }
-            .frame(height: 40)
+            bottomRow
         }
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
-        .padding(.top, 8)
+        .padding(.top, 10)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.fvBackground(dark))
+        .background(FVStyle.backdrop(dark))
     }
 
-    private var mainButton: some View {
-        let enabled = live || model.phase == .idle
-        let busy = model.phase == .busy || model.phase == .loading || model.phase == .starting
-        return Button {
-            model.action(live ? "done" : "record")
-        } label: {
-            ZStack {
-                Circle().fill(ink)
-                if busy {
-                    ProgressView().controlSize(.regular).tint(onInk)
-                } else if live {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(onInk)
-                        .frame(width: 24, height: 24)
-                } else {
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 30, weight: .medium))
-                        .foregroundStyle(onInk)
-                }
+    // MARK: Voice capsule
+
+    private var voiceCapsule: some View {
+        let shape = RoundedRectangle(cornerRadius: 30, style: .continuous)
+        return ZStack {
+            shape.fill(FVStyle.capsule(dark))
+            if live {
+                recordingContent
+            } else {
+                idleContent
             }
-            .frame(width: 76, height: 76)
-            .frame(width: 112, height: 104) // generous tap area
-            .contentShape(Rectangle())
-            .opacity(enabled || busy ? 1 : 0.6)
         }
-        .disabled(!enabled)
-        .accessibilityLabel(Text(live ? "结束录音" : "点击说话"))
+        .frame(maxWidth: .infinity)
+        .frame(height: 86)
+    }
+
+    /// Idle / starting / busy: whole capsule is the button, centered "mic 点一下说话" pill.
+    private var idleContent: some View {
+        let busy = model.phase != .idle
+        return Button { model.action("record") } label: {
+            HStack(spacing: 0) {
+                Capsule().fill(FVStyle.bars(dark).opacity(0.35)).frame(height: 2)
+                HStack(spacing: 8) {
+                    if busy {
+                        ProgressView().controlSize(.small).tint(.white)
+                    } else {
+                        Image(systemName: "mic.fill").font(.system(size: 17, weight: .semibold))
+                    }
+                    Text(idleHint)
+                        .font(.system(size: 17, weight: .semibold))
+                        .lineLimit(1).minimumScaleFactor(0.7)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 18)
+                .frame(height: 44)
+                .background(Color.black, in: Capsule())
+                .padding(.horizontal, 10)
+                Capsule().fill(FVStyle.bars(dark).opacity(0.35)).frame(height: 2)
+            }
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+        }
+        .disabled(busy)
+        .accessibilityLabel(Text("点一下说话"))
+    }
+
+    /// Recording: [stop circle] —— waveform bars —— [purple up-arrow confirm].
+    private var recordingContent: some View {
+        HStack(spacing: 12) {
+            Button { model.action("cancel") } label: {
+                ZStack {
+                    Circle().fill(FVStyle.stopCircle(dark))
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(FVStyle.stopSquare(dark))
+                        .frame(width: 15, height: 15)
+                }
+                .frame(width: 36, height: 36)
+                .frame(width: 48, height: 60)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text("取消录音"))
+
+            WaveBars(levels: model.levels, color: FVStyle.bars(dark))
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .allowsHitTesting(false)
+
+            Button { model.action("done") } label: {
+                ZStack {
+                    Circle().fill(FVStyle.confirm)
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: 36, height: 36)
+                .frame(width: 48, height: 60)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text("完成并输入"))
+        }
+        .padding(.horizontal, 8)
+    }
+
+    private var fallbackCapsule: some View {
+        VStack(spacing: 12) {
+            Text(model.status)
+                .font(.system(size: 14))
+                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                .lineLimit(2).multilineTextAlignment(.center)
+            Button { model.action("open") } label: {
+                Text("去 Friend Voice 开启麦克风")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 22)
+                    .frame(height: 44)
+                    .background(Color.black, in: Capsule())
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 86)
+    }
+
+    // MARK: Bottom row
+
+    private var bottomRow: some View {
+        HStack(spacing: 10) {
+            if model.globe {
+                bottomKey("globe", "globe", "切换键盘")
+            }
+            Spacer(minLength: 0)
+            bottomKey("delete", "delete.left", "删除").buttonRepeatBehavior(.enabled)
+            Button { model.action("return") } label: {
+                Text(model.returnLabel)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Color.primary)
+                    .padding(.horizontal, 20)
+                    .frame(minWidth: 76, minHeight: 40)
+                    .background(FVStyle.key(dark), in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .accessibilityLabel(Text("发送或换行"))
+        }
+        .frame(height: 40)
     }
 
     private func bottomKey(_ action: String, _ symbol: String, _ label: String) -> some View {
@@ -390,9 +454,38 @@ private struct KeyboardPanel: View {
                 .font(.system(size: 19, weight: .regular))
                 .foregroundStyle(Color.primary)
                 .frame(width: 54, height: 40)
-                .background(Color.fvKey(dark), in: Capsule())
+                .background(FVStyle.key(dark), in: Capsule())
                 .contentShape(Capsule())
         }
         .accessibilityLabel(Text(label))
+    }
+}
+
+/// Monochrome vertical bars: newest level on the right, taller toward the middle.
+private struct WaveBars: View {
+    let levels: [Double]
+    let color: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let pitch: CGFloat = 4
+            let barWidth: CGFloat = 2
+            let count = max(1, Int(geo.size.width / pitch))
+            let samples = Array(levels.suffix(count))
+            let pad = max(0, count - samples.count)
+            HStack(alignment: .center, spacing: pitch - barWidth) {
+                ForEach(0..<count, id: \.self) { i in
+                    let level = i < pad ? 0 : samples[i - pad]
+                    let u = count > 1 ? Double(i) / Double(count - 1) : 0.5
+                    let envelope = 0.35 + 0.65 * sin(Double.pi * u)
+                    let h = 3 + CGFloat(min(1, level * 3.2) * envelope) * (geo.size.height - 3)
+                    Capsule()
+                        .fill(color)
+                        .frame(width: barWidth, height: h)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .animation(.linear(duration: 0.08), value: samples)
+        }
     }
 }
