@@ -18,7 +18,7 @@ public final class SharedSettings {
         set { db.set(newValue, forKey: "base") }
     }
     public var apiToken: String {
-        get { db.string(forKey: "auth") ?? "" }
+        get { db.string(forKey: "auth") ?? Bundle.main.infoDictionary?["API_TOKEN_DEFAULT"] as? String ?? "" }
         set { db.set(newValue, forKey: "auth") }
     }
     public var dictionary: [String] {
