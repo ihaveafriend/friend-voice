@@ -1,0 +1,179 @@
+# Manual TestFlight upload for Friend Voice.
+# Never commit certificates, profiles, API keys, or FRIEND_VOICE_API_TOKEN.
+#
+# Required GitHub secrets:
+#   APP_STORE_CONNECT_API_KEY_ID
+#   APP_STORE_CONNECT_ISSUER_ID
+#   APP_STORE_CONNECT_API_KEY          # contents of the .p8 file
+#   BUILD_CERTIFICATE_BASE64           # Apple Distribution .p12, base64
+#   P12_PASSWORD
+#   BUILD_PROVISION_PROFILE_BASE64     # Friend Voice App Store
+#   KEYBOARD_PROVISION_PROFILE_BASE64  # Friend Voice Keyboard App Store
+#   KEYCHAIN_PASSWORD
+# Optional:
+#   FRIEND_VOICE_API_TOKEN             # injected into both Info.plists at archive time
+#   DEVELOPMENT_TEAM                   # defaults to 35CL48T7Q3
+
+name: TestFlight
+
+on:
+  workflow_dispatch:
+
+jobs:
+  upload:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Import signing assets
+        env:
+          BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
+          KEYBOARD_PROVISION_PROFILE_BASE64: ${{ secrets.KEYBOARD_PROVISION_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          CERTIFICATE_PATH="$RUNNER_TEMP/build_certificate.p12"
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          mkdir -p "$PROFILE_DIR"
+
+          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$CERTIFICATE_PATH"
+          echo -n "$BUILD_PROVISION_PROFILE_BASE64" | base64 --decode -o "$RUNNER_TEMP/app.mobileprovision"
+          echo -n "$KEYBOARD_PROVISION_PROFILE_BASE64" | base64 --decode -o "$RUNNER_TEMP/keyboard.mobileprovision"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERTIFICATE_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          install_profile() {
+            local src="$1"
+            local expected_name="$2"
+            local decoded="$RUNNER_TEMP/${expected_name// /_}.plist"
+            security cms -D -i "$src" > "$decoded"
+            local uuid name
+            uuid=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$decoded")
+            name=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$decoded")
+            echo "Installed provisioning profile: ${name} (${uuid})"
+            if [ "$name" != "$expected_name" ]; then
+              echo "Expected profile name '${expected_name}', got '${name}'"
+              exit 1
+            fi
+            cp "$src" "$PROFILE_DIR/${uuid}.mobileprovision"
+          }
+
+          install_profile "$RUNNER_TEMP/app.mobileprovision" "Friend Voice App Store"
+          install_profile "$RUNNER_TEMP/keyboard.mobileprovision" "Friend Voice Keyboard App Store"
+
+      - name: Archive
+        env:
+          DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
+          FRIEND_VOICE_API_TOKEN: ${{ secrets.FRIEND_VOICE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          TEAM_ID="${DEVELOPMENT_TEAM:-35CL48T7Q3}"
+          BUILD_NUMBER="${{ github.run_number }}"
+
+          umask 077
+          CI_XCCONFIG="$RUNNER_TEMP/friend-voice-ci.xcconfig"
+          {
+            printf 'DEVELOPMENT_TEAM = %s\n' "$TEAM_ID"
+            printf 'CURRENT_PROJECT_VERSION = %s\n' "$BUILD_NUMBER"
+            printf 'CODE_SIGN_STYLE = Manual\n'
+            printf 'CODE_SIGN_IDENTITY = Apple Distribution\n'
+          } > "$CI_XCCONFIG"
+
+          if [ -n "${FRIEND_VOICE_API_TOKEN}" ]; then
+            echo "::add-mask::${FRIEND_VOICE_API_TOKEN}"
+            /usr/libexec/PlistBuddy -c "Add :API_TOKEN_DEFAULT string ${FRIEND_VOICE_API_TOKEN}" Config/App.plist \
+              || /usr/libexec/PlistBuddy -c "Set :API_TOKEN_DEFAULT ${FRIEND_VOICE_API_TOKEN}" Config/App.plist
+            /usr/libexec/PlistBuddy -c "Add :API_TOKEN_DEFAULT string ${FRIEND_VOICE_API_TOKEN}" Config/Keyboard.plist \
+              || /usr/libexec/PlistBuddy -c "Set :API_TOKEN_DEFAULT ${FRIEND_VOICE_API_TOKEN}" Config/Keyboard.plist
+          fi
+
+          xcodebuild \
+            -project FriendVoice.xcodeproj \
+            -scheme FriendVoice \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/FriendVoice.xcarchive" \
+            -xcconfig "$CI_XCCONFIG" \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="Apple Distribution" \
+            archive
+
+          # Fail if the App Group entitlement was lost or the icon is missing.
+          APP="$RUNNER_TEMP/FriendVoice.xcarchive/Products/Applications/FriendVoice.app"
+          codesign -d --entitlements :- "$APP" 2>/dev/null | grep -q "group.com.friendx.voice"
+          codesign -d --entitlements :- "$APP/PlugIns/FriendVoiceKeyboard.appex" 2>/dev/null | grep -q "group.com.friendx.voice"
+          ls "$APP" | grep -q "AppIcon"
+
+      - name: Export IPA
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -exportArchive \
+            -archivePath "$RUNNER_TEMP/FriendVoice.xcarchive" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist ExportOptions.plist
+
+      - name: Upload to TestFlight
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          KEY_PATH="$HOME/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8"
+          if printf '%s' "$APP_STORE_CONNECT_API_KEY" | grep -q "BEGIN PRIVATE KEY"; then
+            printf '%s\n' "$APP_STORE_CONNECT_API_KEY" > "$KEY_PATH"
+          else
+            printf '%s' "$APP_STORE_CONNECT_API_KEY" | base64 --decode > "$KEY_PATH"
+          fi
+          chmod 600 "$KEY_PATH"
+
+          IPA_PATH=$(find "$RUNNER_TEMP/export" -name "*.ipa" | head -n 1)
+          if [ -z "$IPA_PATH" ]; then
+            echo "IPA not found"
+            ls -la "$RUNNER_TEMP/export" || true
+            exit 1
+          fi
+
+          set +e
+          UPLOAD_OUTPUT=$(xcrun altool --upload-app \
+            --type ios \
+            -f "$IPA_PATH" \
+            --apiKey "$APP_STORE_CONNECT_API_KEY_ID" \
+            --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID" 2>&1)
+          UPLOAD_STATUS=$?
+          set -e
+          printf '%s\n' "$UPLOAD_OUTPUT"
+          if [ "$UPLOAD_STATUS" -ne 0 ]; then
+            exit "$UPLOAD_STATUS"
+          fi
+          if ! printf '%s\n' "$UPLOAD_OUTPUT" | grep -Eqi "No errors uploading|UPLOAD SUCCEEDED|Package upload succeeded|No errors"; then
+            echo "altool upload did not report success"
+            exit 1
+          fi
+
+      - name: Cleanup keychain
+        if: always()
+        env:
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" || true
+          rm -f "$HOME/.appstoreconnect/private_keys/AuthKey_"*.p8
+          rm -f "$RUNNER_TEMP/friend-voice-ci.xcconfig"
