@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 
 public enum CleanupMode: String, Codable { case clean, raw }
 
@@ -66,6 +67,43 @@ public enum WAVEncoder {
     }
 }
 
+/// Encodes 16 kHz mono 16-bit PCM as AAC in an .m4a container (24 kbps).
+/// About 10x smaller than WAV, so the upload finishes much faster on mobile networks.
+public enum AACEncoder {
+    public static func encode(_ pcm: Data) -> Data? {
+        guard pcm.count >= 320 else { return nil }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fv-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000,
+                                         channels: 1, interleaved: false) else { return nil }
+        let frames = AVAudioFrameCount(pcm.count / 2)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
+              let channel = buffer.int16ChannelData else { return nil }
+        buffer.frameLength = frames
+        pcm.withUnsafeBytes { raw in
+            if let base = raw.baseAddress { memcpy(channel[0], base, Int(frames) * 2) }
+        }
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 16000.0,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 24000,
+        ]
+        do {
+            try autoreleasepool {
+                let file = try AVAudioFile(forWriting: url, settings: settings,
+                                           commonFormat: .pcmFormatInt16, interleaved: false)
+                try file.write(from: buffer)
+            } // file closed (moov atom written) before reading
+            let data = try Data(contentsOf: url)
+            return data.count > 64 ? data : nil
+        } catch {
+            return nil
+        }
+    }
+}
+
 public enum VoiceError: String, LocalizedError {
     case address = "请配置有效的 HTTPS 地址"
     case missing = "请先填写 Token"
@@ -118,9 +156,8 @@ public enum VoiceAPIClient {
         let raw_text: String?
         let timing: Timing
     }
-    public static func transcribe(_ pcm: Data, language: String? = nil) async throws -> DictationRecord {
-        guard !pcm.isEmpty else { throw VoiceError.empty }
-        var req = try request("api/v1/transcribe")
+    private static func multipart(_ path: String, _ pcm: Data, _ language: String?) throws -> URLRequest {
+        var req = try request(path)
         guard req.value(forHTTPHeaderField: "Authorization") != nil else { throw VoiceError.missing }
         let boundary = UUID().uuidString
         req.httpMethod = "POST"
@@ -136,12 +173,33 @@ public enum VoiceAPIClient {
         part("mode", settings.cleanupMode.rawValue)
         if let language { part("language", language) }
         line("--" + boundary)
-        line("Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"")
-        line("Content-Type: audio/wav"); line("")
-        body.append(WAVEncoder.encode(pcm))
+        if let aac = AACEncoder.encode(pcm) {
+            line("Content-Disposition: form-data; name=\"file\"; filename=\"audio.m4a\"")
+            line("Content-Type: audio/mp4"); line("")
+            body.append(aac)
+        } else {
+            line("Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"")
+            line("Content-Type: audio/wav"); line("")
+            body.append(WAVEncoder.encode(pcm))
+        }
         line(""); line("--" + boundary + "--")
         req.httpBody = body
-        let data = try await send(req)
+        return req
+    }
+    private static func post(_ req: URLRequest) async throws -> (Data, Int) {
+        guard let (data, response) = try? await session.data(for: req),
+              let http = response as? HTTPURLResponse else { throw VoiceError.network }
+        return (data, http.statusCode)
+    }
+    public static func transcribe(_ pcm: Data, language: String? = nil) async throws -> DictationRecord {
+        guard !pcm.isEmpty else { throw VoiceError.empty }
+        // One round-trip: /api/v1/voice transcribes + cleans up in a single request.
+        var (data, status) = try await post(multipart("api/v1/voice", pcm, language))
+        if status == 404 || status == 405 {
+            (data, status) = try await post(multipart("api/v1/transcribe", pcm, language))
+        }
+        if status == 401 { throw VoiceError.auth }
+        guard (200..<300).contains(status) else { throw VoiceError.server }
         guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
               !reply.text.isEmpty else { throw VoiceError.server }
         let record = DictationRecord(rawText: reply.raw_text ?? "", cleanText: reply.text,
