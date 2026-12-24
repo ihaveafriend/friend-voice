@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 import FriendVoiceCore
 
@@ -46,9 +47,10 @@ final class KeyboardViewController: UIInputViewController, WKUIDelegate, WKScrip
         let host = UIHostingController(rootView: KeyboardPanel(model: panel))
         addChild(host)
         host.view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
         host.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(host.view)
-        let height = view.heightAnchor.constraint(equalToConstant: 168)
+        let height = view.heightAnchor.constraint(equalToConstant: 260)
         height.priority = .defaultHigh
         NSLayoutConstraint.activate([height, host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -263,60 +265,68 @@ final class KeyboardViewController: UIInputViewController, WKUIDelegate, WKScrip
     }
 }
 
+private extension Color {
+    /// Dark: pure black. Light: pure white.
+    static func fvBackground(_ dark: Bool) -> Color { dark ? .black : .white }
+    /// Dark: #1C1C1E. Light: #F2F2F7.
+    static func fvKey(_ dark: Bool) -> Color {
+        dark ? Color(red: 0x1C / 255, green: 0x1C / 255, blue: 0x1E / 255)
+             : Color(red: 0xF2 / 255, green: 0xF2 / 255, blue: 0xF7 / 255)
+    }
+}
+
 private struct KeyboardPanel: View {
     @ObservedObject var model: Panel
     @Environment(\.colorScheme) private var scheme
     private var live: Bool { model.phase == .live }
     private var dark: Bool { scheme == .dark }
+    /// Main round button: white in dark mode, black in light mode.
+    private var ink: Color { dark ? .white : .black }
+    private var onInk: Color { dark ? .black : .white }
 
-    private var headline: String {
+    private var hint: String {
         switch model.phase {
         case .loading: return "正在准备…"
-        case .idle: return model.status == "就绪" || model.status == "正在准备" ? "点一下说话" : model.status
+        case .idle: return model.status == "就绪" || model.status == "正在准备" ? "点击说话" : model.status
         case .starting: return "正在开启麦克风…"
-        case .live: return "正在听…点一下完成"
-        case .busy: return "识别中…"
+        case .live: return "正在听，点击结束"
+        case .busy: return "转写中…"
         case .fallback: return model.status
         }
     }
 
-    private var buttonTitle: String {
-        switch model.phase {
-        case .live: return "点一下完成"
-        case .starting: return "正在开启…"
-        case .busy: return "识别中…"
-        case .loading: return "准备中…"
-        default: return "点一下说话"
-        }
-    }
-
     var body: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Text(headline)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(live ? Color.accentColor : Color.secondary)
-                    .lineLimit(1).minimumScaleFactor(0.8)
-                if live {
-                    Text(String(format: "%02d:%02d", model.seconds / 60, model.seconds % 60))
-                        .font(.system(size: 14, weight: .medium)).monospacedDigit()
-                        .foregroundStyle(Color.accentColor)
-                }
-            }
-            .frame(height: 22)
-            .allowsHitTesting(false)
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+
+            // Minimal timer while listening (e.g. 0:04); keeps layout stable otherwise.
+            Text(live ? String(format: "%d:%02d", model.seconds / 60, model.seconds % 60) : " ")
+                .font(.system(size: 15, weight: .regular)).monospacedDigit()
+                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                .frame(height: 20)
 
             if model.phase == .fallback {
                 Button { model.action("open") } label: {
-                    Label("去 Friend Voice 开启麦克风", systemImage: "mic.slash")
-                        .font(.system(size: 18, weight: .semibold))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    Text("去 Friend Voice 开启麦克风")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(onInk)
+                        .padding(.horizontal, 24)
+                        .frame(height: 52)
+                        .background(ink, in: Capsule())
                 }
-                .frame(height: 72)
+                .padding(.top, 14)
             } else {
-                voiceButton
+                mainButton.padding(.top, 14)
             }
+
+            Text(model.phase == .fallback ? " " : hint)
+                .font(.system(size: 14))
+                .foregroundStyle(Color(uiColor: .secondaryLabel))
+                .lineLimit(1).minimumScaleFactor(0.8)
+                .padding(.top, 14)
+                .allowsHitTesting(false)
+
+            Spacer(minLength: 0)
 
             HStack(spacing: 10) {
                 if model.globe {
@@ -327,10 +337,10 @@ private struct KeyboardPanel: View {
                 Button { model.action("return") } label: {
                     Text(model.returnLabel)
                         .font(.system(size: 16, weight: .medium))
-                        .padding(.horizontal, 18)
-                        .frame(minWidth: 72, minHeight: 38)
-                        .background((dark ? Color.white : Color.black).opacity(dark ? 0.14 : 0.07),
-                                    in: Capsule())
+                        .foregroundStyle(Color.primary)
+                        .padding(.horizontal, 20)
+                        .frame(minWidth: 76, minHeight: 40)
+                        .background(Color.fvKey(dark), in: Capsule())
                         .contentShape(Capsule())
                 }
                 .accessibilityLabel(Text("发送或换行"))
@@ -338,113 +348,51 @@ private struct KeyboardPanel: View {
             .frame(height: 40)
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.top, 8)
-        .padding(.bottom, 6)
+        .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(dark ? Color(white: 0.11) : Color(red: 0.82, green: 0.835, blue: 0.86))
+        .background(Color.fvBackground(dark))
     }
 
-    private var voiceButton: some View {
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+    private var mainButton: some View {
         let enabled = live || model.phase == .idle
+        let busy = model.phase == .busy || model.phase == .loading || model.phase == .starting
         return Button {
             model.action(live ? "done" : "record")
         } label: {
             ZStack {
-                shape.fill(dark ? Color(white: 0.2) : Color.white)
-                if live {
-                    shape.fill(LinearGradient(colors: [Color(red: 0.22, green: 0.73, blue: 0.98).opacity(0.22),
-                                                       Color(red: 0.68, green: 0.52, blue: 1).opacity(0.22)],
-                                              startPoint: .leading, endPoint: .trailing))
+                Circle().fill(ink)
+                if busy {
+                    ProgressView().controlSize(.regular).tint(onInk)
+                } else if live {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(onInk)
+                        .frame(width: 24, height: 24)
+                } else {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 30, weight: .medium))
+                        .foregroundStyle(onInk)
                 }
-                Ribbon(phase: model.phase, levels: model.levels, visible: model.visible)
-                    .padding(.horizontal, 18)
-                    .opacity(live || model.phase == .busy ? 1 : 0.55)
-                    .allowsHitTesting(false)
-                HStack(spacing: 8) {
-                    if model.phase == .busy || model.phase == .loading || model.phase == .starting {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Image(systemName: live ? "stop.fill" : "mic.fill")
-                            .font(.system(size: 20, weight: .semibold))
-                    }
-                    Text(buttonTitle)
-                        .font(.system(size: 19, weight: .semibold))
-                }
-                .foregroundStyle(live ? Color.white : Color.primary)
-                .padding(.horizontal, 18).padding(.vertical, 6)
-                .background((live ? Color.black.opacity(0.28) : (dark ? Color.black : Color.white).opacity(0.72)),
-                            in: Capsule())
-                .allowsHitTesting(false)
             }
-            .overlay(shape.strokeBorder(live ? Color.accentColor.opacity(0.7) : Color.white.opacity(dark ? 0.1 : 0.9),
-                                        lineWidth: live ? 1.5 : 0.7).allowsHitTesting(false))
-            .shadow(color: live ? Color.accentColor.opacity(0.35) : Color.black.opacity(dark ? 0.25 : 0.1),
-                    radius: live ? 10 : 3, y: 2)
-            .contentShape(shape)
+            .frame(width: 76, height: 76)
+            .frame(width: 112, height: 104) // generous tap area
+            .contentShape(Rectangle())
+            .opacity(enabled || busy ? 1 : 0.6)
         }
-        .frame(maxWidth: .infinity)
-        .frame(height: 72)
         .disabled(!enabled)
-        .accessibilityLabel(Text(live ? "完成录音" : "开始录音"))
+        .accessibilityLabel(Text(live ? "结束录音" : "点击说话"))
     }
 
     private func bottomKey(_ action: String, _ symbol: String, _ label: String) -> some View {
         Button { model.action(action) } label: {
             Image(systemName: symbol)
-                .font(.system(size: 20, weight: .regular))
-                .frame(width: 52, height: 38)
-                .background((dark ? Color.white : Color.black).opacity(dark ? 0.14 : 0.07), in: Capsule())
+                .font(.system(size: 19, weight: .regular))
+                .foregroundStyle(Color.primary)
+                .frame(width: 54, height: 40)
+                .background(Color.fvKey(dark), in: Capsule())
                 .contentShape(Capsule())
         }
         .accessibilityLabel(Text(label))
-    }
-}
-
-private struct Ribbon: View {
-    let phase: Panel.Phase
-    let levels: [Double]
-    let visible: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        let live = phase == .live
-        let busy = phase == .busy
-        let paused = !visible || reduceMotion || !(live || busy || phase == .idle)
-        let recent = levels.suffix(4)
-        let volume = min(1, recent.reduce(0, +) * 2.5)
-        let amplitude = live ? 0.18 + volume * 0.68 : (busy ? 0.48 : 0.24)
-        let speed = busy ? 4.8 : (live ? 2.6 : 0.85)
-        let colors = scheme == .dark
-            ? [Color(red: 0.48, green: 0.92, blue: 1), Color(red: 0.82, green: 0.7, blue: 1)]
-            : [Color(red: 0.22, green: 0.73, blue: 0.98), Color(red: 0.68, green: 0.52, blue: 1)]
-
-        TimelineView(.animation(minimumInterval: live ? 1.0 / 60 : 1.0 / 30, paused: paused)) { tick in
-            Canvas { context, size in
-                let time = paused ? 0 : tick.date.timeIntervalSinceReferenceDate * speed
-                let ink = GraphicsContext.Shading.linearGradient(Gradient(colors: colors),
-                    startPoint: .zero, endPoint: CGPoint(x: size.width, y: 0))
-                let mid = Double(size.height) / 2
-                for layer in 0..<3 {
-                    var path = Path()
-                    let offset = Double(layer) * 1.15
-                    for i in 0...96 {
-                        let u = Double(i) / 96
-                        let angle = u * Double.pi
-                        let wave = sin(angle * 4 - time + offset)
-                        let ripple = sin(angle * 7 + time * 0.6 - offset)
-                        let y = mid + mid * amplitude * sin(angle) * (0.75 * wave + 0.25 * ripple)
-                        let point = CGPoint(x: Double(size.width) * u, y: y)
-                        if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
-                    }
-                    context.opacity = 0.12
-                    context.stroke(path, with: ink, lineWidth: 5)
-                    context.opacity = 0.95 - Double(layer) * 0.23
-                    context.stroke(path, with: ink, lineWidth: 1.5)
-                }
-            }
-        }
     }
 }
