@@ -1,0 +1,11 @@
+.codex-*
+reference/
+.DS_Store
+*.xcodeproj
+DerivedData/
+build/
+xcuserdata/
+.env
+*.p8
+*.p12
+*.mobileprovision

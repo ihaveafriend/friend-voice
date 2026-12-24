@@ -1,0 +1,56 @@
+name: FriendVoice
+settings:
+  base:
+    APP_DISPLAY_NAME: Friend Voice
+    BUNDLE_ID_PREFIX: com.friendx.voice
+    APP_GROUP_ID: group.com.friendx.voice
+    DEVELOPMENT_TEAM: 35CL48T7Q3
+    API_BASE_URL_DEFAULT: ""
+    TARGETED_DEVICE_FAMILY: "1"
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  FriendVoiceCore:
+    type: library.static
+    platform: iOS
+    sources: [FriendVoiceCore]
+    settings:
+      DEFINES_MODULE: YES
+      APPLICATION_EXTENSION_API_ONLY: YES
+  FriendVoiceKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: FriendVoiceKeyboard
+        excludes: [Capture.html]
+      - path: FriendVoiceKeyboard/Capture.html
+        buildPhase: resources
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).keyboard
+      INFOPLIST_FILE: Config/Keyboard.plist
+      CODE_SIGN_ENTITLEMENTS: Config/Keyboard.entitlements
+      APPLICATION_EXTENSION_API_ONLY: YES
+    dependencies:
+      - target: FriendVoiceCore
+        embed: false
+  FriendVoice:
+    type: application
+    platform: iOS
+    sources: [FriendVoiceApp]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX)
+      INFOPLIST_FILE: Config/App.plist
+      CODE_SIGN_ENTITLEMENTS: Config/App.entitlements
+    dependencies:
+      - target: FriendVoiceCore
+        embed: false
+      - target: FriendVoiceKeyboard
+        embed: true
+schemes:
+  FriendVoice:
+    build:
+      targets:
+        FriendVoice: all

@@ -1,0 +1,67 @@
+<!doctype html><meta charset="utf-8"><script>
+const send = payload => window.webkit.messageHandlers.capture.postMessage(payload)
+let current
+function finishCapture(reason = 'done') {
+  const s = current
+  if (!s) return
+  current = null
+  clearInterval(s.timer)
+  s.stream?.getTracks().forEach(t => t.stop())
+  if (s.node) s.node.onaudioprocess = null
+  s.ctx?.close()
+  send({reason})
+}
+function beat() { if (current) current.last = performance.now() }
+async function start() {
+  if (current) return
+  const s = current = {last:performance.now()}
+  const fail = () => { if (current === s) finishCapture('failed') }
+  s.timer = setInterval(() => {
+    if (performance.now() - s.last > 3000) fail()
+  }, 500)
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}
+    })
+    if (current !== s) return stream.getTracks().forEach(t => t.stop())
+    s.stream = stream
+    stream.getTracks().forEach(t => t.onended = fail)
+    const ctx = s.ctx = new AudioContext()
+    await ctx.resume()
+    if (current !== s) return
+    ctx.onstatechange = () => { if (ctx.state !== 'running') fail() }
+    if (ctx.state !== 'running' || document.hidden) return fail()
+    const source = s.source = ctx.createMediaStreamSource(stream)
+    const node = s.node = ctx.createScriptProcessor(2048,1,1)
+    const mute = ctx.createGain()
+    mute.gain.value = 0
+    let phase = 0, sum = 0, count = 0, samples = 0
+    node.onaudioprocess = e => {
+      if (current !== s) return
+      let bytes = '', power = 0
+      const input = e.inputBuffer.getChannelData(0)
+      for (const x of input) {
+        sum += x
+        count++
+        power += x*x
+        phase += 16000
+        while (phase >= ctx.sampleRate) {
+          const v = Math.round(Math.max(-1, Math.min(1, sum/count))*32767)
+          bytes += String.fromCharCode(v & 255, (v >> 8) & 255)
+          phase -= ctx.sampleRate
+          samples++
+        }
+        if (phase < 16000) sum = count = 0
+        if (samples >= 1920000) break
+      }
+      send({pcm:btoa(bytes),level:Math.sqrt(power/input.length)})
+      if (samples >= 1920000) finishCapture()
+    }
+    source.connect(node).connect(mute).connect(ctx.destination)
+    send({reason:'live'})
+  } catch { fail() }
+}
+document.onvisibilitychange = () => { if (document.hidden) finishCapture('failed') }
+window.onpagehide = () => finishCapture('failed')
+send({reason:'ready'})
+</script>
